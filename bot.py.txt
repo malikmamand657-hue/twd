@@ -1,0 +1,417 @@
+﻿import asyncio
+import json
+import os
+import random
+import discord
+from discord.ext import commands, tasks
+
+intents = discord.Intents.default()
+intents.message_content = True
+
+bot = commands.Bot(command_prefix="!", intents=intents)
+bot.remove_command("help")
+
+# --- داتابەیس و سیستەمی سەیڤکردن ---
+DATA_FILE = "twd_data.json"
+
+
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def save_data(data):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=4)
+
+
+def check_user(user_id):
+    data = load_data()
+    user_id = str(user_id)
+    if user_id not in data:
+        data[user_id] = {"xp": 0, "role": "هیچ", "inventory": []}
+        save_data(data)
+    return data
+
+
+# --- گۆڕاوەکان ---
+last_active_channel = None
+event_active = False
+
+# --- سناریۆ دەوڵەمەندکراوەکان ---
+SCENARIOS = [
+    {
+        "story": "🧟 **سناریۆی ۱: وێستگەی بەنزینی چۆڵکراو**\n\nکەلوپەلتان کەم بووەتەوە و وێستگەیەکی بەنزینی چۆڵکراو دەبینن. بەڵام گوێتان لە دەنگەدەنگێک دەبێت لە ناوەوە. چی دەکەن؟",
+        "options": [
+            {
+                "label": "بێدەنگ بچنە ناوەوە",
+                "result": "✅ بە سەلامەتی ڕزگارتان بوو!",
+                "success": True,
+            },
+            {
+                "label": "تێپەڕن و بەردەوام بن",
+                "result": "⚠️ بە سەلامەتی تێپەڕین، بەڵام هیچتان دەستنەکەوت.",
+                "success": False,
+            },
+            {
+                "label": "دەرگاکە بشکێنن",
+                "result": "❌ دەنگەکە زۆمبییەکانی هێنا! ناچار بوون ڕابکەن.",
+                "success": False,
+            },
+        ],
+    },
+    {
+        "story": "🏕️ **سناریۆی ۲: کەمپی تاریک**\n\nلە ناو دارستانێک کەمتان هەڵداوە. لەپڕ دەنگێک لە ناو دارە تاریکەکانەوە دەبیسترێت... چی دەکەن؟",
+        "options": [
+            {
+                "label": "بە ڕۆشنایی بڕۆنە پێشەوە",
+                "result": "✅ کەروێشکێکی کێوی بوو! ئاسایش پارێزراوە.",
+                "success": True,
+            },
+            {
+                "label": "بێدەنگ بن و ئاگرەکە بکوژێننەوە",
+                "result": "⚠️ کۆمەڵێک زۆمبی تێپەڕین. شانسێکی باش بوو!",
+                "success": False,
+            },
+            {
+                "label": "ڕاستەوخۆ تیر بپڕێنن",
+                "result": "❌ تیرەکە زۆمبی زیاتری بۆ کەمپەکە ڕاکێشا!",
+                "success": False,
+            },
+        ],
+    },
+    {
+        "story": "🏥 **سناریۆی ۳: نەخۆشخانەی وێرانبوو**\n\nگرووپەکەتان پێویستی بە دەرمانە. دەگەنە نەخۆشخانەیەکی کۆن کە دەرگاکەی نیوە کراوەیە. چی دەکەن؟",
+        "options": [
+            {
+                "label": "بچنە بەشی کۆگای دەرمان",
+                "result": "✅ دەرمانی زۆرتان دۆزیەوە!",
+                "success": True,
+            },
+            {
+                "label": "تەنها بەشی پێشوازی بپشکنن",
+                "result": "⚠️ کەمێک بەنداجتان دۆزیەوە، بەڵام بەشی هەمووان ناکات.",
+                "success": True,
+            },
+            {
+                "label": "بەرزکەرەوەکان (ئەسانسۆر) بەکاربهێنن",
+                "result": "❌ ئەسانسۆرەکە گیر بوو و دەنگەکە زۆمبی ڕاکێشا!",
+                "success": False,
+            },
+        ],
+    },
+    {
+        "story": "👥 **سناریۆی ۴: ڕووبەڕووبوونەوە لەگەڵ ڕزگاربووانی تر**\n\nکۆمەڵێک ڕزگاربووی تر دەبینن کە چەکیان پێیە. ئەوان داوای ئاڵوگۆڕی خواردن دەکەن. چی دەکەن؟",
+        "options": [
+            {
+                "label": "بە ئاشتی مامەڵەیان لەگەڵ بکەن",
+                "result": "✅ مامەڵەیەکی باش بوو! ئایتمی بەسوودتان ئاڵوگۆڕ کرد.",
+                "success": True,
+            },
+            {
+                "label": "ڕاستەوخۆ هێرش بکن بۆ چەکەکانیان",
+                "result": "❌ شەڕێکی قورس ڕوویدا و زۆربەتان بریندار بوون!",
+                "success": False,
+            },
+            {
+                "label": "هیچ مەکەن و لە دوورەوە سەیریان بکەن",
+                "result": "⚠️ ئەوان ڕۆیشتن و هیچ زەرەرێک بەر گرووپەکە نەکەوت.",
+                "success": False,
+            },
+        ],
+    },
+    {
+        "story": "🚗 **سناریۆی ۵: هەڵهاتن لە هێرشی گەورە (Horde)**\n\nکۆمەڵەیەکی زۆر گەورەی زۆمبی بەرەو کەمپەکەتان دێن! ئۆتۆمبێلێکی کۆنتان لێیە کە بنزینی کەم تێدایە. چی دەکەن؟",
+        "options": [
+            {
+                "label": "بەپێ ڕابکەن بۆ ناو دارستانەکە",
+                "result": "✅ دارستانەکە شاردیتیانەوە و ڕزگارتان بوو!",
+                "success": True,
+            },
+            {
+                "label": "سەرکەونە سەر ئۆتۆمبێلەکە و لێیبخوڕن",
+                "result": "❌ بەنزینەکە تەواو بوو لە نیوەی ڕێگا!",
+                "success": False,
+            },
+            {
+                "label": "لە ناو کەمپەکە بمێننەوە و بەرگری بکەن",
+                "result": "❌ ژمارەی زۆمبییەکان زۆر زۆر بوو! بەرگری شکستی هێنا.",
+                "success": False,
+            },
+        ],
+    },
+]
+
+# --- ئایتمە نوێیەکان ---
+ITEMS = [
+    "🔪 چەقۆ",
+    "🥫 قووتووی خواردن",
+    "💊 دەرمان",
+    "💧 بتڵی ئاو",
+    "🔦 چرا",
+    "📻 ڕادیۆ",
+    "🏹 تیر و کەوان",
+    "🩸 مەرهەم",
+]
+
+
+class SurvivalView(discord.ui.View):
+
+    def __init__(self, options_data):
+        super().__init__(timeout=15)
+        self.user_votes = {}  # کێ دەنگی بە چ بژاردەیەک داوە
+
+        for index, option in enumerate(options_data):
+            button = discord.ui.Button(
+                label=option["label"],
+                style=discord.ButtonStyle.primary,
+                custom_id=str(index),
+            )
+            button.callback = self.create_callback(index)
+            self.add_item(button)
+
+    def create_callback(self, index):
+
+        async def callback(interaction: discord.Interaction):
+            if str(interaction.user.id) in self.user_votes:
+                await interaction.response.send_message(
+                    "❌ تۆ پێشتر دەنگت داوە!", ephemeral=True
+                )
+                return
+
+            self.user_votes[str(interaction.user.id)] = index
+            await interaction.response.send_message(
+                f"✅ دەنگەکەت تۆمارکرا بۆ: **{self.children[index].label}**",
+                ephemeral=True,
+            )
+
+        return callback
+
+
+@bot.event
+async def on_ready():
+    print(f"بۆتی TWD بە سەرکەوتوویی چالاک بوو وەک: {bot.user.name}")
+    await bot.change_presence(
+        activity=discord.Game(name="!twd | The Walking Dead")
+    )
+    random_zombie_event.start()
+
+
+# --- فەرمانەکان ---
+
+
+@bot.command(name="help")
+async def custom_help(ctx):
+    embed = discord.Embed(
+        title="🧟 ڕێنیشاندەری بۆتی TWD SURVIVAL", color=discord.Color.dark_red()
+    )
+    embed.add_field(
+        name="🎮 !twd", value="دەستپێکردنی سناریۆیەکی نوێ.", inline=False
+    )
+    embed.add_field(
+        name="🎭 !role",
+        value="هەڵبژاردنی ڕۆڵی خۆت (تیرئەنداز، پزیشک، ئەندازیار).",
+        inline=False,
+    )
+    embed.add_field(
+        name="🎒 !profile",
+        value="بینینی خاڵەکان (XP) و جانتای کەلوپەلەکانت.",
+        inline=False,
+    )
+    embed.add_field(
+        name="🏆 !top", value="ڕیزبەندی باشترین یاریزانەکان.", inline=False
+    )
+    embed.add_field(
+        name="🛡️ !fortify",
+        value="بۆ بەرگریکردن لە کاتی هێرشی لەپڕی زۆمبییەکان.",
+        inline=False,
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="role")
+async def choose_role(ctx, role_name: str = None):
+    valid_roles = {"تیرئەنداز": "🏹", "پزیشک": "🩺", "ئەندازیار": "🛠️"}
+
+    if role_name not in valid_roles:
+        await ctx.send(
+            "⚠️ تکایە ڕۆڵێکی دروست هەڵبژێرە: `!role تیرئەنداز` یان `!role پزیشک` یان `!role ئەندازیار`"
+        )
+        return
+
+    data = check_user(ctx.author.id)
+    data[str(ctx.author.id)]["role"] = role_name
+    save_data(data)
+
+    await ctx.send(
+        f"✅ {ctx.author.mention} ڕۆڵی **{valid_roles[role_name]} {role_name}**ـی هەڵبژارد!"
+    )
+
+
+@bot.command(name="profile")
+async def profile(ctx):
+    data = check_user(ctx.author.id)
+    user_info = data[str(ctx.author.id)]
+
+    inventory = (
+        "\n".join(user_info["inventory"])
+        if user_info["inventory"]
+        else "هیچ کەلوپەلێک نییە."
+    )
+
+    embed = discord.Embed(
+        title=f"🎒 پرۆفایلی {ctx.author.name}", color=discord.Color.blue()
+    )
+    embed.add_field(name="🎭 ڕۆڵ", value=user_info["role"], inline=True)
+    embed.add_field(name="⭐ خاڵ (XP)", value=str(user_info["xp"]), inline=True)
+    embed.add_field(name="🎒 جانتا", value=inventory, inline=False)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="top")
+async def leaderboard(ctx):
+    data = load_data()
+    if not data:
+        await ctx.send("هیچ داتایەک بوونی نییە هێشتا!")
+        return
+
+    sorted_users = sorted(data.items(), key=lambda x: x[1]["xp"], reverse=True)[
+        :5
+    ]
+
+    embed = discord.Embed(
+        title="🏆 باشترین ڕزگاربووان", color=discord.Color.gold()
+    )
+    for i, (user_id, info) in enumerate(sorted_users):
+        user = bot.get_user(int(user_id))
+        username = user.name if user else f"بەکارێنەر {user_id}"
+        embed.add_field(
+            name=f"{i+1}. {username}",
+            value=f"⭐ XP: {info['xp']} | 🎭 ڕۆڵ: {info['role']}",
+            inline=False,
+        )
+
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="twd")
+async def twd_game(ctx):
+    global last_active_channel
+    last_active_channel = ctx.channel
+
+    scenario = random.choice(SCENARIOS)
+    view = SurvivalView(scenario["options"])
+
+    embed = discord.Embed(
+        title="⚠️ The Walking Dead: یاری ڕزگاربوون",
+        description=f"{scenario['story']}\n\n⏱️ **١٥ چڕکەتان لەبەردەستە بۆ دەنگدان!**",
+        color=discord.Color.dark_red(),
+    )
+
+    msg = await ctx.send(embed=embed, view=view)
+    await asyncio.sleep(15)
+
+    for child in view.children:
+        child.disabled = True
+
+    votes_count = {i: 0 for i in range(len(scenario["options"]))}
+    for user_id, vote_index in view.user_votes.items():
+        votes_count[vote_index] += 1
+
+    total_votes = sum(votes_count.values())
+
+    if total_votes == 0:
+        await msg.edit(embed=embed, view=view)
+        await ctx.send("⏳ کات تەواو بوو! هیچ کەسێک دەنگی نەدا.")
+        return
+
+    winning_index = max(votes_count, key=votes_count.get)
+    winning_option = scenario["options"][winning_index]
+    is_success = winning_option.get("success", False)
+
+    result_embed = discord.Embed(
+        title="📊 ئەنجامی بڕیاری گرووپەکە",
+        description=f"🎯 بڕیاری هەڵبژێردراو: **{winning_option['label']}**\n\n{winning_option['result']}",
+        color=discord.Color.green() if is_success else discord.Color.red(),
+    )
+
+    # پاداشتکردن یان بەکارهێنانی دەرمان
+    data = load_data()
+    reward_msg = ""
+
+    if is_success:
+        reward_msg = "\n\n🎁 **پاداشتەکان:**\n"
+        for user_id, vote_index in view.user_votes.items():
+            if vote_index == winning_index:
+                data = check_user(user_id)
+                data[str(user_id)]["xp"] += 10
+
+                # 40٪ شانس بۆ دۆزینەوەی کەلوپەل
+                if random.randint(1, 100) <= 40:
+                    found_item = random.choice(ITEMS)
+                    data[str(user_id)]["inventory"].append(found_item)
+                    reward_msg += f"<@{user_id}> +10 XP و {found_item} دۆزییەوە!\n"
+                else:
+                    reward_msg += f"<@{user_id}> +10 XP وەرگرت!\n"
+
+        save_data(data)
+        result_embed.description += reward_msg
+    else:
+        # ئەگەر بڕیارەکە شکست بهێنێت، بەکارهێنانی خودکارانەی دەرمان
+        heal_msg = "\n\n💊 **سیستەمی فریاگوزاری:**\n"
+        used_heal = False
+        for user_id, vote_index in view.user_votes.items():
+            data = check_user(user_id)
+            user_inv = data[str(user_id)]["inventory"]
+            if "💊 دەرمان" in user_inv or "🩸 مەرهەم" in user_inv:
+                if "💊 دەرمان" in user_inv:
+                    user_inv.remove("💊 دەرمان")
+                else:
+                    user_inv.remove("🩸 مەرهەم")
+
+                heal_msg += f"<@{user_id}> دەرمانی لە جانتاکەی بەکار هێنا و لە زیان ڕزگاری بوو!\n"
+                used_heal = True
+
+        save_data(data)
+        if used_heal:
+            result_embed.description += heal_msg
+
+    await msg.edit(embed=embed, view=view)
+    await ctx.send(embed=result_embed)
+
+
+# --- ڕووداوی لەپڕ (Random Events) ---
+@tasks.loop(minutes=60)
+async def random_zombie_event():
+    global last_active_channel, event_active
+    if last_active_channel and not event_active:
+        event_active = True
+        embed = discord.Embed(
+            title="🚨 هێرشی لەپڕ!",
+            description="زۆمبییەکان هێرشیان هێنایە سەر کەمپەکە! یەکەم کەس بنووسێت `!fortify` بۆ ئەوەی بەرگری بکات و پاداشت وەربگرێت!",
+            color=discord.Color.red(),
+        )
+        await last_active_channel.send(embed=embed)
+
+        await asyncio.sleep(180)
+        event_active = False
+
+
+@bot.command(name="fortify")
+async def fortify(ctx):
+    global event_active
+    if event_active:
+        event_active = False
+        data = check_user(ctx.author.id)
+        data[str(ctx.author.id)]["xp"] += 20
+        save_data(data)
+        await ctx.send(
+            f"🛡️ نەبەردانە! {ctx.author.mention} دەروازەکانی بەهێز کرد و کەمپەکەی ڕزگار کرد! (+20 XP)"
+        )
+    else:
+        await ctx.send("هیچ هێرشێک نییە لە ئێستادا بۆ بەرگریکردن.")
+
+
+bot.run("BOT-TOKEN")
